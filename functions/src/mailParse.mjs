@@ -102,8 +102,8 @@ export function dayLabel(iso) {
   return `יום ${dayName[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d}.${m}.${y}`;
 }
 
-/** The reminder mail for one unreported session. */
-export function reminderMail(item, date, code) {
+/** The reminder mail for one unreported session. `extra` — lines added before the code (a sent report, latePeriod.mjs). */
+export function reminderMail(item, date, code, extra = null) {
   const breaks = item.breakMinutes ? `הפסקה ${item.breakMinutes} דק׳` : 'בלי הפסקה';
   const subject = `דיווח שעות: ${item.courseName} · ${dayLabel(date)} [${code}]`;
   const text = [
@@ -118,21 +118,22 @@ export function reminderMail(item, date, code) {
     `  ${item.start}-${item.end} הפסקה ${item.breakMinutes || 0} — שעות בפועל`,
     '  בוטל מחלה — לא התקיים (עם סיבה)',
     '',
+    ...(extra ? [...extra, ''] : []),
     `הקוד של ההודעה: ${code}. אפשר לענות פעם אחת, עד 7 ימים.`,
     'הדיווח נרשם מיד, ויופיע בכל המכשירים בסנכרון הבא.',
   ].join('\n');
   return { subject, text };
 }
 
-/** The confirmation reply. */
-export function confirmationMail(parsed, item, date) {
+/** The confirmation reply. `note` — a line about where the report went (a sent report, latePeriod.mjs). */
+export function confirmationMail(parsed, item, date, note = null) {
   const what =
     parsed.kind === 'canceled'
       ? `סומן כבוטל${parsed.reason ? ` · ${parsed.reason}` : ''}`
       : `נרשם: ${parsed.start}–${parsed.end}${parsed.breakMinutes ? ` · הפסקה ${parsed.breakMinutes} דק׳` : ''}`;
   return {
     subject: `התקבל — ${item.courseName} · ${dayLabel(date)}`,
-    text: [`${what}`, `${item.courseName} · ${item.workplaceName} · ${dayLabel(date)}`, '', 'לתיקון — באפליקציה, בתצוגת הדיווח.'].join('\n'),
+    text: [`${what}`, `${item.courseName} · ${item.workplaceName} · ${dayLabel(date)}`, ...(note ? [note] : []), '', 'לתיקון — באפליקציה, בתצוגת הדיווח.'].join('\n'),
   };
 }
 

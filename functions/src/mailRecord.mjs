@@ -14,6 +14,7 @@ export const KV = {
   accumulated: 'accumulated~v2',
   workplaces: 'workplaces~v1',
   payBasis: 'pay-basis~v1',
+  payroll: 'payroll~v1',
   leftoverMode: 'leftover-mode~v1',
 };
 
@@ -82,6 +83,8 @@ export function recordReply(data, reply, now = Date.now()) {
     ...(reply.courseName ? { note: reply.courseName } : {}),
     courseId: reply.courseId,
     viaEmail: { text: reply.text, receivedAt: reply.receivedAt },
+    // a day whose payroll report was already sent — the user's choice (latePeriod.mjs)
+    ...(reply.lateAdd ? { lateAdd: reply.lateAdd } : {}),
     id: reportId,
     createdAt: now,
   };

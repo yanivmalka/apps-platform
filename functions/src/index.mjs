@@ -4,6 +4,9 @@
 // Mailbox reportinghours.app@gmail.com, App Password in the secret GMAIL_APP_PASSWORD.
 //   mailSend  (every 15 min) — for each user who enabled it: after their send time, one mail per session of
 //             today that is still unreported, with a one-time code in the Reply-To (reportinghours.app+<code>@…).
+//             The same run also sends, once, a mail when a payroll report was just marked sent while sessions of its
+//             period are still unreported (earlySendNotices — spec docs/late-report-spec.md).
+//             A session whose report was already sent: the reminder says so and lists the choices (latePeriod.mjs).
 //   mailPoll  (every 5 min)  — reads new mail over IMAP; a reply is accepted only with a valid unused code, from
 //             the user's address, with Gmail's DKIM/SPF pass. The reply is recorded right away, in one transaction,
 //             in the user's synced data (kv: the report + minutes counter, or the session mark — mailRecord.mjs),
@@ -43,6 +46,7 @@ import {
   senderOk,
 } from './mailParse.mjs';
 import { KV, parseJSON, recordReply } from './mailRecord.mjs';
+import { earlySendMail, lateAddFor, lateChoice, lateNote, lockFor, lockedLines, lockedMail, payPeriod } from './latePeriod.mjs';
 import { attachmentName, nextQuota, ownTaxPath, taxMail, validYear } from './taxMail.mjs';
 
 initializeApp();
@@ -68,6 +72,55 @@ function transport() {
   });
 }
 
+/** A synced kv value of the user (parsed JSON; fallback when missing / unreadable). */
+async function kvValue(uid, name, fallback) {
+  const snap = await db.doc(`${APP}/users/${uid}/kv/${KV[name]}`).get();
+  return parseJSON(snap.get('v'), fallback);
+}
+
+const EARLY_WINDOW_MS = 2 * 86_400_000;
+
+/**
+ * A payroll report marked sent in the last 2 days while sessions of its period are still unreported (the plan's
+ * items, minus what was reported since) → one mail per report and send (mail/early: { "<wid>|<start>|<sentAt>": at }).
+ */
+async function earlySendNotices(uid, plan, date, mailerRef) {
+  const payroll = await kvValue(uid, 'payroll', {});
+  const now = Date.now();
+  const fresh = Object.entries(payroll && typeof payroll === 'object' ? payroll : {}).filter(
+    ([, st]) => st?.sentAt && !st.paidAt && now - st.sentAt < EARLY_WINDOW_MS,
+  );
+  if (!fresh.length) return;
+  const earlyRef = db.doc(`${APP}/users/${uid}/mail/early`);
+  const done = (await earlyRef.get()).get('done') ?? {};
+  const todo = fresh.filter(([key, st]) => !done[`${key}|${st.sentAt}`]);
+  if (!todo.length) return;
+  const workplaces = await kvValue(uid, 'workplaces', []);
+  const reported = await reportedKeys(uid);
+  for (const [key, st] of todo) {
+    const [wid, start] = key.split('|');
+    const w = (Array.isArray(workplaces) ? workplaces : []).find(x => x?.id === wid);
+    const mark = { [`${key}|${st.sentAt}`]: now };
+    if (!w) {
+      await earlyRef.set({ done: mark }, { merge: true });
+      continue;
+    }
+    const period = payPeriod(w.payday ?? 1, start);
+    const items = Object.entries(plan.days ?? {})
+      .filter(([d]) => d >= period.start && d <= period.end && d >= date)
+      .flatMap(([d, list]) => (list ?? []).map(i => ({ ...i, date: d })))
+      .filter(i => i.workplaceId === wid && !reported.has(`${i.courseId}|${i.date}`))
+      .sort((a, b) => a.date.localeCompare(b.date) || String(a.start).localeCompare(String(b.start)));
+    if (items.length) {
+      const m = earlySendMail(w, period, items, date);
+      mailerRef.m ??= transport();
+      await mailerRef.m.sendMail({ from: { name: 'דיווח שעות', address: MAILBOX }, to: plan.email, subject: m.subject, text: m.text });
+      logger.info('early-send notice', { uid, key, count: items.length });
+    }
+    await earlyRef.set({ done: mark }, { merge: true });
+  }
+}
+
 /** The user's reports (synced kv doc) — to skip sessions that were already reported. */
 async function reportedKeys(uid) {
   const snap = await db.doc(`${APP}/users/${uid}/kv/reports~v1`).get();
@@ -83,17 +136,25 @@ export const mailSend = onSchedule(
   async () => {
     const { date, time } = nowLocal();
     const plans = await db.collectionGroup('mail').get();
-    let mailer = null;
+    const mailerRef = { m: null };
     for (const doc of plans.docs) {
       if (doc.id !== 'plan' || !doc.ref.path.startsWith(`${APP}/users/`)) continue;
       const plan = doc.data();
-      if (!plan.enabled || !plan.email || time < (plan.sendTime || '21:00')) continue;
+      if (!plan.enabled || !plan.email) continue;
+      const uid = doc.ref.parent.parent.id;
+      try {
+        await earlySendNotices(uid, plan, date, mailerRef);
+      } catch (e) {
+        logger.error('early-send notice failed', { uid, error: String(e) });
+      }
+      if (time < (plan.sendTime || '21:00')) continue;
       const items = plan.days?.[date] ?? [];
       if (!items.length) continue;
-      const uid = doc.ref.parent.parent.id;
       const sentRef = db.doc(`${APP}/users/${uid}/mail/sent`);
       const sent = (await sentRef.get()).get('sent') ?? {};
       const reported = await reportedKeys(uid);
+      // a session whose payroll report was already sent — the reminder says so and lists the choices
+      const lockData = { workplaces: await kvValue(uid, 'workplaces', []), payroll: await kvValue(uid, 'payroll', {}) };
       for (const item of items) {
         const key = `${item.courseId}|${date}`;
         if (sent[key] || reported.has(key)) continue;
@@ -102,9 +163,10 @@ export const mailSend = onSchedule(
           uid, email: plan.email.toLowerCase(), date, item, used: false,
           expires: Date.now() + CODE_DAYS * 86_400_000, created: Date.now(),
         });
-        const m = reminderMail(item, date, code);
-        mailer ??= transport();
-        await mailer.sendMail({
+        const lock = lockFor(lockData, item.workplaceId, date, date);
+        const m = reminderMail(item, date, code, lock ? lockedLines(lock, item) : null);
+        mailerRef.m ??= transport();
+        await mailerRef.m.sendMail({
           from: { name: 'דיווח שעות', address: MAILBOX }, to: plan.email, replyTo: replyAddress(code),
           subject: m.subject, text: m.text,
         });
@@ -188,15 +250,38 @@ async function handleReply(parsed, mailer) {
     return;
   }
   const receivedAt = Date.now();
+  const today = nowLocal().date;
+  let blocked = null;
+  let late = null;
   await db.runTransaction(async tx => {
+    blocked = null;
+    late = null;
     const fresh = await tx.get(codeRef);
     if (fresh.get('used')) throw new Error('code already used');
     // The user's synced data (reads first — a transaction writes only after all its reads).
     const kvRef = id => db.doc(`${APP}/users/${c.uid}/kv/${id}`);
-    const names = ['reports', 'sessions', 'accumulated', 'workplaces', 'payBasis', 'leftoverMode'];
+    const names = ['reports', 'sessions', 'accumulated', 'workplaces', 'payBasis', 'leftoverMode', 'payroll'];
     const snaps = await Promise.all(names.map(n => tx.get(kvRef(KV[n]))));
     const data = Object.fromEntries(names.map((n, i) => [n, parseJSON(snaps[i].get('v'), undefined)]));
+    // The day's payroll report was already sent: a report needs the user's choice (carry / manual) — without it
+    // nothing is recorded and the code stays usable (latePeriod.mjs). A cancellation needs no choice.
+    const lock = result.kind === 'canceled' ? null : lockFor(data, c.item.workplaceId, c.date, today);
+    let lateAdd = null;
+    if (lock) {
+      const choice = lateChoice(text);
+      if (!choice) {
+        blocked = lock;
+        tx.create(db.collection(`${APP}/users/${c.uid}/mailInbox`).doc(), {
+          code, courseId: c.item.courseId, workplaceId: c.item.workplaceId, date: c.date,
+          ...result, text, from, receivedAt, status: 'blocked', created: FieldValue.serverTimestamp(),
+        });
+        return;
+      }
+      lateAdd = lateAddFor(choice, lock, receivedAt);
+      late = { lateAdd, lock };
+    }
     const { changes, reportId, skipped } = recordReply(data, {
+      ...(lateAdd ? { lateAdd } : {}),
       ...result, courseId: c.item.courseId, courseName: c.item.courseName, workplaceId: c.item.workplaceId,
       date: c.date, text, receivedAt,
     }, receivedAt);
@@ -210,7 +295,13 @@ async function handleReply(parsed, mailer) {
       ...(reportId ? { reportId } : {}), created: FieldValue.serverTimestamp(),
     });
   });
-  await reply(confirmationMail(result, c.item, c.date));
+  if (blocked) {
+    // Reply-To keeps the same code — answering this mail with a choice records the report.
+    await reply(lockedMail(c.item, c.date, blocked), code);
+    logger.info('reply blocked: report already sent', { uid: c.uid, code });
+    return;
+  }
+  await reply(confirmationMail(result, c.item, c.date, late ? lateNote(late.lateAdd, late.lock) : null));
   logger.info('reply recorded', { uid: c.uid, code, kind: result.kind });
 }
 
