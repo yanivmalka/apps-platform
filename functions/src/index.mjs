@@ -45,7 +45,7 @@ import {
   replyAddress,
   senderOk,
 } from './mailParse.mjs';
-import { KV, parseJSON, recordReply } from './mailRecord.mjs';
+import { KV, offSessionKeys, parseJSON, recordReply } from './mailRecord.mjs';
 import { earlySendMail, lateAddFor, lateChoice, lateNote, lockFor, lockedLines, lockedMail, payPeriod } from './latePeriod.mjs';
 import { attachmentName, nextQuota, ownTaxPath, taxMail, validYear } from './taxMail.mjs';
 
@@ -97,6 +97,7 @@ async function earlySendNotices(uid, plan, date, mailerRef) {
   if (!todo.length) return;
   const workplaces = await kvValue(uid, 'workplaces', []);
   const reported = await reportedKeys(uid);
+  const off = offSessionKeys(await kvValue(uid, 'sessions', []));
   for (const [key, st] of todo) {
     const [wid, start] = key.split('|');
     const w = (Array.isArray(workplaces) ? workplaces : []).find(x => x?.id === wid);
@@ -109,7 +110,7 @@ async function earlySendNotices(uid, plan, date, mailerRef) {
     const items = Object.entries(plan.days ?? {})
       .filter(([d]) => d >= period.start && d <= period.end && d >= date)
       .flatMap(([d, list]) => (list ?? []).map(i => ({ ...i, date: d })))
-      .filter(i => i.workplaceId === wid && !reported.has(`${i.courseId}|${i.date}`))
+      .filter(i => i.workplaceId === wid && !reported.has(`${i.courseId}|${i.date}`) && !off.has(`${i.courseId}|${i.date}`))
       .sort((a, b) => a.date.localeCompare(b.date) || String(a.start).localeCompare(String(b.start)));
     if (items.length) {
       const m = earlySendMail(w, period, items, date);
@@ -153,11 +154,17 @@ export const mailSend = onSchedule(
       const sentRef = db.doc(`${APP}/users/${uid}/mail/sent`);
       const sent = (await sentRef.get()).get('sent') ?? {};
       const reported = await reportedKeys(uid);
+      // canceled / removed / moved since the app wrote the plan — no reminder
+      const off = offSessionKeys(await kvValue(uid, 'sessions', []));
       // a session whose payroll report was already sent — the reminder says so and lists the choices
       const lockData = { workplaces: await kvValue(uid, 'workplaces', []), payroll: await kvValue(uid, 'payroll', {}) };
       for (const item of items) {
         const key = `${item.courseId}|${date}`;
         if (sent[key] || reported.has(key)) continue;
+        if (off.has(key)) {
+          logger.info('reminder skipped — session not taking place', { uid, key });
+          continue;
+        }
         const code = makeCode();
         await db.doc(`${APP}/mailCodes/${code}`).set({
           uid, email: plan.email.toLowerCase(), date, item, used: false,

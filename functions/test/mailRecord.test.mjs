@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { leftoverMinutes, parseJSON, recordReply } from '../src/mailRecord.mjs';
+import { leftoverMinutes, offSessionKeys, parseJSON, recordReply } from '../src/mailRecord.mjs';
 
 const reply = {
   kind: 'times', start: '09:00', end: '16:00', breakMinutes: 0,
@@ -55,4 +55,18 @@ test('parseJSON', () => {
   assert.deepEqual(parseJSON('[1]', []), [1]);
   assert.deepEqual(parseJSON('{bad', []), []);
   assert.equal(parseJSON(undefined, 'd'), 'd');
+});
+
+test('offSessionKeys — canceled / removed / moved sessions, not held ones', () => {
+  const off = offSessionKeys([
+    { courseId: 'c1', date: '2026-12-06', status: 'canceled', at: 1 },
+    { courseId: 'c2', date: '2026-12-06', status: 'held', at: 1 },
+    { courseId: 'c3', date: '2026-12-06', status: 'removed', at: 1 },
+    { courseId: 'c4', date: '2026-12-06', status: 'moved', movedTo: '2026-12-13', at: 1 },
+    { date: '2026-12-06', status: 'canceled' },
+    null,
+  ]);
+  assert.deepEqual([...off].sort(), ['c1|2026-12-06', 'c3|2026-12-06', 'c4|2026-12-06']);
+  assert.equal(offSessionKeys(undefined).size, 0);
+  assert.equal(offSessionKeys('bad').size, 0);
 });
