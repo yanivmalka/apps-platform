@@ -18,6 +18,19 @@ export const KV = {
   leftoverMode: 'leftover-mode~v1',
 };
 
+/**
+ * Sessions that do not take place by the synced session marks (lib/sessions.ts SessionMark: canceled · removed ·
+ * moved — everything but 'held') → a set of "<courseId>|<date>". The plan the app wrote can be stale (the session was
+ * canceled on another device, by an account grantee, or minutes before sending), so the server checks it again.
+ */
+export function offSessionKeys(marks) {
+  const out = new Set();
+  for (const m of Array.isArray(marks) ? marks : []) {
+    if (m?.courseId && m?.date && m.status && m.status !== 'held') out.add(`${m.courseId}|${m.date}`);
+  }
+  return out;
+}
+
 const ACADEMIC_HOUR = 45;
 
 const rand6 = () => Math.random().toString(36).slice(2, 8);
