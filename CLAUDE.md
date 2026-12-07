@@ -14,3 +14,16 @@ Talk to the user in Hebrew. Read ARCHITECTURE.md before changing data paths or r
 - Slots are rebuilt by the admin site in the same batch as an order status change (`setOrders` in
   sites/sponsors/app.js). Keep that invariant if you add server code.
 - Prices/plans decisions and the profit simulation came from the user's claude.ai artifact prototype.
+
+## Git identity
+
+All commits in this repository must be authored and committed as:
+
+    Yaniv Malka <178382401+yanivmalka@users.noreply.github.com>
+
+Before the first commit in any session, run:
+
+    git config user.name "Yaniv Malka"
+    git config user.email "178382401+yanivmalka@users.noreply.github.com"
+
+Never use `yaniv@users.noreply.github.com` (it belongs to an unrelated GitHub user) or placeholder emails such as `you@example.com`.
