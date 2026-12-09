@@ -14,7 +14,8 @@
 //             in mailInbox (status 'recorded'). The sender gets a confirmation.
 //
 // Data (Firestore):
-//   apps/reporting-hours/users/{uid}/mail/plan     ← written by the app: { enabled, email, sendTime, days: {date: [item]} }
+//   apps/reporting-hours/users/{uid}/mail/plan2    ← written by the app: { enabled, email, sendTime, days: {date: [item]}, version }
+//                                         (mail/plan — older app versions; used only while there is no plan2)
 //   apps/reporting-hours/users/{uid}/mail/sent     ← { sent: { "<courseId>|<date>": code } }
 //   apps/reporting-hours/users/{uid}/mailInbox/{id} ← record of each accepted reply (status 'recorded', reportId)
 //   apps/reporting-hours/users/{uid}/kv/…          ← the app's synced data; the reply is written here
@@ -45,7 +46,7 @@ import {
   replyAddress,
   senderOk,
 } from './mailParse.mjs';
-import { KV, offSessionKeys, parseJSON, recordReply } from './mailRecord.mjs';
+import { KV, LEGACY_PLAN_DOC, PLAN_DOC, choosePlans, liveCourseIds, offSessionKeys, parseJSON, recordReply } from './mailRecord.mjs';
 import { earlySendMail, lateAddFor, lateChoice, lateNote, lockFor, lockedLines, lockedMail, payPeriod } from './latePeriod.mjs';
 import { attachmentName, nextQuota, ownTaxPath, taxMail, validYear } from './taxMail.mjs';
 
@@ -136,13 +137,15 @@ export const mailSend = onSchedule(
   { schedule: 'every 15 minutes', timeZone: TZ, secrets: [GMAIL_APP_PASSWORD], retryCount: 0 },
   async () => {
     const { date, time } = nowLocal();
-    const plans = await db.collectionGroup('mail').get();
+    const snaps = await db.collectionGroup('mail').get();
+    const plans = choosePlans(
+      snaps.docs
+        .filter(d => (d.id === PLAN_DOC || d.id === LEGACY_PLAN_DOC) && d.ref.path.startsWith(`${APP}/users/`))
+        .map(d => ({ uid: d.ref.parent.parent.id, id: d.id, data: d.data() })),
+    );
     const mailerRef = { m: null };
-    for (const doc of plans.docs) {
-      if (doc.id !== 'plan' || !doc.ref.path.startsWith(`${APP}/users/`)) continue;
-      const plan = doc.data();
+    for (const [uid, plan] of plans) {
       if (!plan.enabled || !plan.email) continue;
-      const uid = doc.ref.parent.parent.id;
       try {
         await earlySendNotices(uid, plan, date, mailerRef);
       } catch (e) {
@@ -156,12 +159,14 @@ export const mailSend = onSchedule(
       const reported = await reportedKeys(uid);
       // canceled / removed / moved since the app wrote the plan — no reminder
       const off = offSessionKeys(await kvValue(uid, 'sessions', []));
+      // a course deleted / trashed since the plan was written — no reminder
+      const live = liveCourseIds(await kvValue(uid, 'courses', []));
       // a session whose payroll report was already sent — the reminder says so and lists the choices
       const lockData = { workplaces: await kvValue(uid, 'workplaces', []), payroll: await kvValue(uid, 'payroll', {}) };
       for (const item of items) {
         const key = `${item.courseId}|${date}`;
         if (sent[key] || reported.has(key)) continue;
-        if (off.has(key)) {
+        if (off.has(key) || (live && !live.has(item.courseId))) {
           logger.info('reminder skipped — session not taking place', { uid, key });
           continue;
         }
