@@ -13,6 +13,7 @@ export const KV = {
   sessions: 'sessions~v1',
   accumulated: 'accumulated~v2',
   workplaces: 'workplaces~v1',
+  courses: 'courses~v1',
   payBasis: 'pay-basis~v1',
   payroll: 'payroll~v1',
   leftoverMode: 'leftover-mode~v1',
@@ -29,6 +30,31 @@ export function offSessionKeys(marks) {
     if (m?.courseId && m?.date && m.status && m.status !== 'held') out.add(`${m.courseId}|${m.date}`);
   }
   return out;
+}
+
+/**
+ * The plan doc the server follows: `mail/plan2` (app version from 9.12.2026 on), and `mail/plan` only for a user who
+ * has no plan2 yet. An old app version (an APK not updated, a browser tab left open) keeps rewriting `mail/plan` every
+ * 10 minutes with its own — outdated — rules (e.g. without the Chanukah vacation), so once a current app has written
+ * plan2, the old doc is ignored. docs: [{ uid, id, data }] → Map uid → plan data.
+ */
+export const PLAN_DOC = 'plan2';
+export const LEGACY_PLAN_DOC = 'plan';
+export function choosePlans(docs) {
+  const out = new Map();
+  for (const d of docs) {
+    if (d.id === PLAN_DOC) out.set(d.uid, d.data);
+    else if (d.id === LEGACY_PLAN_DOC && !out.has(d.uid) && !docs.some(x => x.uid === d.uid && x.id === PLAN_DOC)) {
+      out.set(d.uid, d.data);
+    }
+  }
+  return out;
+}
+
+/** Course ids that still exist in the synced courses (null when unreadable / empty — then no check). */
+export function liveCourseIds(courses) {
+  const list = Array.isArray(courses) ? courses.filter(c => c?.id) : [];
+  return list.length ? new Set(list.map(c => c.id)) : null;
 }
 
 const ACADEMIC_HOUR = 45;

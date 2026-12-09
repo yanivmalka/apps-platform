@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { leftoverMinutes, offSessionKeys, parseJSON, recordReply } from '../src/mailRecord.mjs';
+import { choosePlans, leftoverMinutes, liveCourseIds, offSessionKeys, parseJSON, recordReply } from '../src/mailRecord.mjs';
 
 const reply = {
   kind: 'times', start: '09:00', end: '16:00', breakMinutes: 0,
@@ -69,4 +69,22 @@ test('offSessionKeys — canceled / removed / moved sessions, not held ones', ()
   assert.deepEqual([...off].sort(), ['c1|2026-12-06', 'c3|2026-12-06', 'c4|2026-12-06']);
   assert.equal(offSessionKeys(undefined).size, 0);
   assert.equal(offSessionKeys('bad').size, 0);
+});
+
+test('choosePlans: plan2 wins over the legacy plan an old app version keeps rewriting', () => {
+  const plans = choosePlans([
+    { uid: 'a', id: 'plan', data: { v: 'old' } },
+    { uid: 'a', id: 'plan2', data: { v: 'new' } },
+    { uid: 'b', id: 'plan', data: { v: 'only-old' } },
+    { uid: 'c', id: 'sent', data: {} },
+  ]);
+  assert.deepEqual(plans.get('a'), { v: 'new' });
+  assert.deepEqual(plans.get('b'), { v: 'only-old' });
+  assert.equal(plans.has('c'), false);
+});
+
+test('liveCourseIds: a deleted course is not live; unreadable list → no check', () => {
+  assert.deepEqual([...liveCourseIds([{ id: 'c1' }, { id: 'c2' }])], ['c1', 'c2']);
+  assert.equal(liveCourseIds([]), null);
+  assert.equal(liveCourseIds('x'), null);
 });

@@ -27,7 +27,7 @@ apps/{appId}/shared/{email}/owners/{uid}    { email, role, ownerName, ownerEmail
 Reporting by e-mail (reporting-hours, Cloud Functions in `functions/`, mailbox reportinghours.app@gmail.com):
 
 ```
-apps/reporting-hours/users/{uid}/mail/plan       { enabled, email, sendTime, days: {date: [session]} } ← written by the app
+apps/reporting-hours/users/{uid}/mail/plan2      { enabled, email, sendTime, days: {date: [session]}, version } ← written by the app (mail/plan — old app versions, ignored once plan2 exists)
 apps/reporting-hours/users/{uid}/mail/sent       { sent: {"<courseId>|<date>": code} }                ← functions
 apps/reporting-hours/users/{uid}/mailInbox/{id}  { courseId, date, kind, start, end, breakMinutes, reason, text,
                                                    receivedAt, status: recorded|skipped, reportId }    ← functions (record only)
